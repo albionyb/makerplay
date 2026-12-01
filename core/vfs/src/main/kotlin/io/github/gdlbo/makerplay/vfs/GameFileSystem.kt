@@ -207,15 +207,20 @@ class GameFileSystem(
     }
 
     private fun resolveStandard(path: GamePath): CachedResolution.Found? {
-        index.exact(path)?.let { return it.resolved(path, ResolutionKind.EXACT) }
-        index.folded(path)?.let { return it.resolved(path, ResolutionKind.CASE_FOLDED) }
+        // Try the exact name first, then spaced/unspaced bracket variants,
+        // e.g. $e[8 8 8 8] <-> $e[8888], $DragonIdle [8 8 8 8] <-> $DragonIdle[8 8 8 8].
+        // Each variant is tried as plain, MZ-encrypted (.png_) and MV-encrypted (.rpgmvp).
+        for (variant in bracketSpellingVariants(path)) {
+            index.exact(variant)?.let { return it.resolved(path, ResolutionKind.EXACT) }
+            index.folded(variant)?.let { return it.resolved(path, ResolutionKind.CASE_FOLDED) }
 
-        findCandidate(GamePath.parse("${path.value}_"))
-            ?.resolved(path, ResolutionKind.MZ_ENCRYPTED, STANDARD_CODEC_ID)
-            ?.let { return it }
-        encryptedCandidates(path, MV_SUFFIXES).firstNotNullOfOrNull { candidate ->
-            findCandidate(candidate)?.resolved(path, ResolutionKind.MV_ENCRYPTED, STANDARD_CODEC_ID)
-        }?.let { return it }
+            findCandidate(GamePath.parse("${variant.value}_"))
+                ?.resolved(path, ResolutionKind.MZ_ENCRYPTED, STANDARD_CODEC_ID)
+                ?.let { return it }
+            encryptedCandidates(variant, MV_SUFFIXES).firstNotNullOfOrNull { candidate ->
+                findCandidate(candidate)?.resolved(path, ResolutionKind.MV_ENCRYPTED, STANDARD_CODEC_ID)
+            }?.let { return it }
+        }
 
         (exactAliases[path.value] ?: foldedAliases[path.folded])?.let { alias ->
             findCandidate(alias.storedPath)?.let { entry ->
@@ -284,6 +289,32 @@ class GameFileSystem(
                 ) { "Asset aliases must have unique logical paths" }
             }
         }
+
+    private fun bracketSpellingVariants(path: GamePath): List<GamePath> {
+        val variants = linkedSetOf(path)
+        val value = path.value
+        // "a[8 8 8 8]b" -> "a[8888]b"  (strip spaces inside [...])
+        Regex("\\[([^\\]]*)\\]").findAll(value).forEach { m ->
+            val stripped = m.groupValues[1].replace(" ", "")
+            if (stripped != m.groupValues[1]) {
+                runCatching { GamePath.parse(value.replace(m.value, "[$stripped]")) }
+                    .getOrNull()?.let(variants::add)
+            }
+            // "a[8888]b" -> "a[8 8 8 8]b" (space-separate digits inside [...])
+            val spaced = m.groupValues[1].toCharArray().joinToString(" ")
+            if (spaced != m.groupValues[1]) {
+                runCatching { GamePath.parse(value.replace(m.value, "[$spaced]")) }
+                    .getOrNull()?.let(variants::add)
+            }
+        }
+        // Space before '[' differs: "Name [8 8 8 8]" <-> "Name[8 8 8 8]"
+        if (" [" in value) {
+            runCatching { GamePath.parse(value.replace(" [", "[")) }.getOrNull()?.let(variants::add)
+        } else if ("[" in value) {
+            runCatching { GamePath.parse(value.replace("[", " [")) }.getOrNull()?.let(variants::add)
+        }
+        return variants.toList()
+    }
 
     private fun encryptedCandidates(
         logicalPath: GamePath,

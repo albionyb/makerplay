@@ -43,6 +43,30 @@ class GameFileSystemTest {
     }
 
     @Test
+    fun bracketSpellingVariantsResolveSpacedAndUnspacedEncryptedNames() {
+        write("img/characters/\$e[8 8 8 8].rpgmvp", "mv-spaced")
+        write("img/characters/\$f[9999].rpgmvp", "mv-unspaced")
+        write("img/pictures/Dragon [1 2].png", "plain")
+        val vfs = mount()
+
+        val unspacedRequest = vfs.resolve("img/characters/\$e[8888].png")
+        assertEquals(ResolutionKind.MV_ENCRYPTED, unspacedRequest?.kind)
+        assertEquals("img/characters/\$e[8 8 8 8].rpgmvp", unspacedRequest?.storedPath?.value)
+
+        val spacedRequest = vfs.resolve("img/characters/\$e[8 8 8 8].png")
+        assertEquals(ResolutionKind.MV_ENCRYPTED, spacedRequest?.kind)
+        assertEquals("img/characters/\$e[8 8 8 8].rpgmvp", spacedRequest?.storedPath?.value)
+
+        val spacedRequestForUnspacedFile = vfs.resolve("img/characters/\$f[9 9 9 9].png")
+        assertEquals(ResolutionKind.MV_ENCRYPTED, spacedRequestForUnspacedFile?.kind)
+        assertEquals("img/characters/\$f[9999].rpgmvp", spacedRequestForUnspacedFile?.storedPath?.value)
+
+        val noSpaceRequest = vfs.resolve("img/pictures/Dragon[1 2].png")
+        assertEquals(ResolutionKind.EXACT, noSpaceRequest?.kind)
+        assertEquals("img/pictures/Dragon [1 2].png", noSpaceRequest?.storedPath?.value)
+    }
+
+    @Test
     fun encryptedAndCustomAliasesFollowDocumentedOrder() {
         write("img/Hero.png_", "mz")
         write("img/Hero.rpgmvp", "mv")

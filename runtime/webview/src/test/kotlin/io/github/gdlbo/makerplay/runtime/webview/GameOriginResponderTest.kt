@@ -125,6 +125,48 @@ class GameOriginResponderTest {
     }
 
     @Test
+    fun servesSpacedBracketCharacterNamesEncodedAndLiteral() {
+        write("img/characters/\$e[8 8 8 8].png", "spaced-character")
+        responder = GameOriginResponder(HOST, SESSION, GameFileSystem(GameFileIndex.build(root)))
+
+        val encoded = request("GET", "img/characters/%24e%5B8%208%208%208%5D.png")
+        assertEquals(200, encoded.statusCode)
+        assertEquals("image/png", encoded.mimeType)
+        assertEquals("spaced-character", encoded.body.bufferedReader().use { it.readText() })
+
+        val literal = request("GET", "img/characters/\$e[8 8 8 8].png")
+        assertEquals(200, literal.statusCode)
+        assertEquals("image/png", literal.mimeType)
+        assertEquals("spaced-character", literal.body.bufferedReader().use { it.readText() })
+    }
+
+    @Test
+    fun missingImagesReturnTransparentPngWhenMissingFilesAreIgnored() {
+        val ignored = mutableListOf<Pair<String, String>>()
+        responder = GameOriginResponder(
+            HOST,
+            SESSION,
+            GameFileSystem(GameFileIndex.build(root)),
+            ignoreMissingFiles = true,
+            onMissingFileIgnored = { path, mimeType -> ignored += path to mimeType },
+        )
+
+        val response = request("GET", "img/characters/missing.png")
+        val bytes = response.body.readBytes()
+
+        assertEquals(200, response.statusCode)
+        assertEquals("image/png", response.mimeType)
+        assertEquals("68", response.headers["Content-Length"])
+        assertEquals(68, bytes.size)
+        assertArrayEquals(byteArrayOf(0x89.toByte(), 0x50.toByte(), 0x4E.toByte(), 0x47.toByte()), bytes.copyOfRange(0, 4))
+        assertEquals(listOf("img/characters/missing.png" to "image/png"), ignored)
+
+        val head = request("HEAD", "img/characters/missing.png")
+        assertEquals("68", head.headers["Content-Length"])
+        assertEquals(-1, head.body.read())
+    }
+
+    @Test
     fun rejectsSuffixAndMultipleRangesWithTheLogicalLength() {
         listOf("bytes=-5", "bytes=0-1,4-5", "items=0-1").forEach { range ->
             val response = request("GET", "audio/theme.ogg", mapOf("Range" to range))

@@ -9,10 +9,10 @@ import io.github.gdlbo.makerplay.vfs.VfsOpenResult
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.Locale
 
 data class OriginResponse(
@@ -234,17 +234,13 @@ class GameOriginResponder(
     }
 
     private fun logicalPath(url: String): String? {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        if (
-            !uri.scheme.equals("https", ignoreCase = true) ||
-            !uri.host.equals(host, ignoreCase = true) ||
-            uri.userInfo != null ||
-            (uri.port != -1 && uri.port != 443)
-        ) return null
-        val prefix = "/session/$sessionId/asset/"
-        val rawPath = uri.rawPath ?: return null
-        if (!rawPath.startsWith(prefix)) return null
-        val encodedPath = rawPath.removePrefix(prefix)
+        // Do NOT use java.net.URI here: it rejects literal spaces and '[' ']'
+        // in the path, which RPG Maker MV/MZ games legitimately use in names
+        // like $e[8 8 8 8].png. Parse the known origin prefix by string.
+        val prefix = "https://$host/session/$sessionId/asset/"
+        if (!url.startsWith(prefix, ignoreCase = true)) return null
+        val encodedPath = url.substring(prefix.length)
+            .substringBefore('?').substringBefore('#')
         val decoded = decodePath(encodedPath)?.takeIf { value ->
             value.isNotBlank() && '\\' !in value && value.none { it.code < 0x20 }
         } ?: return null
@@ -265,7 +261,9 @@ class GameOriginResponder(
                     index += 3
                 }
 
-                char.code in 0x21..0x7e -> {
+                // Allow literal space (0x20) and all printable ASCII, including
+                // '$', '[', ']' used by $e[8 8 8 8].png
+                char.code in 0x20..0x7e -> {
                     bytes.write(char.code)
                     index++
                 }
@@ -318,6 +316,21 @@ class GameOriginResponder(
                 mimeType = mimeType,
                 headers = mapOf("Content-Length" to jsonPlaceholder.size.toString()),
                 body = if (method == "HEAD") EMPTY_BODY else ByteArrayInputStream(jsonPlaceholder),
+            )
+        }
+        // A missing character/picture must not hard-stop a recollection scene.
+        // 0 bytes cannot be decoded as an image, so return a valid 1x1
+        // transparent PNG instead of an empty body when the user enabled
+        // "ignore missing files". RPG Maker then draws an invisible sprite
+        // and the scene continues, like the scenes that already work.
+        if (mimeType.startsWith("image/")) {
+            val png = Base64.getDecoder().decode(TRANSPARENT_PNG_BASE64)
+            return OriginResponse(
+                statusCode = 200,
+                reasonPhrase = "OK",
+                mimeType = "image/png",
+                headers = mapOf("Content-Length" to png.size.toString()),
+                body = if (method == "HEAD") EMPTY_BODY else ByteArrayInputStream(png),
             )
         }
         return OriginResponse(
@@ -400,5 +413,8 @@ class GameOriginResponder(
         )
         val MAP_OBJECT_JSON = Regex("map\\d+\\.json")
         val EMPTY_BODY = ByteArrayInputStream(ByteArray(0))
+        // 1x1 transparent PNG
+        const val TRANSPARENT_PNG_BASE64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="
     }
 }
