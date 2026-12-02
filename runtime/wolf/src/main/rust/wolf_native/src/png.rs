@@ -262,8 +262,18 @@ pub fn decode(data: &[u8]) -> Result<Image> {
     if !seen_end && idat.is_empty() {
         return err("PNG has no image data");
     }
-    if depth != 8 {
-        return err(format!("unsupported PNG bit depth {depth} (only 8)"));
+    // Sub-8-bit samples are legal PNG for greyscale (0) and palette
+    // (3) only: 1/2/4-bit. RGB / grey+alpha / RGBA must be 8-bit
+    // here; 16-bit is still rejected, as before.
+    let depth_ok = match colour {
+        0 | 3 => matches!(depth, 1 | 2 | 4 | 8),
+        2 | 4 | 6 => depth == 8,
+        _ => return err(format!("unsupported PNG colour type {colour}")),
+    };
+    if !depth_ok {
+        return err(format!(
+            "unsupported PNG bit depth {depth} for colour type {colour}"
+        ));
     }
     let channels: usize = match colour {
         0 => 1, // greyscale
@@ -279,7 +289,13 @@ pub fn decode(data: &[u8]) -> Result<Image> {
         .read_to_end(&mut raw)
         .map_err(|e| PngError(format!("PNG inflate failed: {e}")))?;
 
-    let stride = width as usize * channels;
+    // Packed rows: a 4-bit palette pixel is half a byte, not one.
+    // row_bytes is the packed byte count per scanline; bpp is the
+    // byte distance the PNG filters use for "left" (1 for sub-8-bit).
+    let bits_per_pixel = channels * depth as usize;
+    let row_bytes = (width as usize * bits_per_pixel + 7) / 8;
+    let stride = row_bytes;
+    let bpp = (bits_per_pixel + 7) / 8;
     let expected = (stride + 1) * height as usize;
     if raw.len() < expected {
         return err(format!(
@@ -299,8 +315,8 @@ pub fn decode(data: &[u8]) -> Result<Image> {
         match filter {
             0 => {}
             1 => {
-                for i in channels..stride {
-                    line[i] = line[i].wrapping_add(line[i - channels]);
+                for i in bpp..stride {
+                    line[i] = line[i].wrapping_add(line[i - bpp]);
                 }
             }
             2 => {
@@ -310,16 +326,16 @@ pub fn decode(data: &[u8]) -> Result<Image> {
             }
             3 => {
                 for i in 0..stride {
-                    let left = if i >= channels { line[i - channels] as u32 } else { 0 };
+                    let left = if i >= bpp { line[i - bpp] as u32 } else { 0 };
                     let up = prev[i] as u32;
                     line[i] = line[i].wrapping_add(((left + up) / 2) as u8);
                 }
             }
             4 => {
                 for i in 0..stride {
-                    let a = if i >= channels { line[i - channels] as i32 } else { 0 };
+                    let a = if i >= bpp { line[i - bpp] as i32 } else { 0 };
                     let b = prev[i] as i32;
-                    let c = if i >= channels { prev[i - channels] as i32 } else { 0 };
+                    let c = if i >= bpp { prev[i - bpp] as i32 } else { 0 };
                     let p = a + b - c;
                     let pa = (p - a).abs();
                     let pb = (p - b).abs();
@@ -339,6 +355,34 @@ pub fn decode(data: &[u8]) -> Result<Image> {
         prev = line.clone();
         lines.push(line);
     }
+
+    // Expand sub-8-bit samples to one 8-bit sample per channel, so
+    // the pixel loop below can stay unchanged (it indexes
+    // line[x * channels]). Greyscale values scale to 0..=255
+    // (4-bit: value * 17, 2-bit: * 85, 1-bit: * 255); palette
+    // samples are indices and must NOT be scaled. Only colour 0 / 3
+    // reach here with depth < 8, so channels == 1 and there is one
+    // sample per pixel.
+    let lines: Vec<Vec<u8>> = if depth == 8 {
+        lines
+    } else {
+        let max = (1u16 << depth) - 1;
+        let scale = if colour == 0 { (255u16 / max) as u8 } else { 1 };
+        lines
+            .iter()
+            .map(|line| {
+                let mut expanded = Vec::with_capacity(width as usize * channels);
+                for x in 0..width as usize {
+                    let bit_pos = x * depth as usize;
+                    let byte = line[bit_pos / 8];
+                    let shift = 8 - depth as usize - (bit_pos % 8);
+                    let sample = (byte >> shift) & ((1u8 << depth) - 1);
+                    expanded.push(((sample as u16) * (scale as u16)) as u8);
+                }
+                expanded
+            })
+            .collect()
+    };
 
     let mut image = Image::new(width, height);
     for y in 0..height as usize {
@@ -476,6 +520,22 @@ mod tests {
         let rows = vec![vec![1, 0]];
         let png = build_png(2, 1, 3, &rows, Some(&palette));
         let img = decode(&png).unwrap();
+        assert_eq!(img.pixel(0, 0), [40, 50, 60, 255]);
+        assert_eq!(img.pixel(1, 0), [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn decodes_a_4bit_palette_image() {
+        let palette = [[10u8, 20, 30], [40, 50, 60]];
+        // 2 pixels, 4-bit: samples [1, 0] packed into one byte 0x10.
+        // build_png hardcodes depth 8 in the IHDR only; the IDAT
+        // content is just the rows passed in, so pass the packed
+        // row and patch the IHDR depth byte to 4.
+        let mut png = build_png(2, 1, 3, &[vec![0x10]], Some(&palette));
+        // IHDR body starts at 8 (sig) + 8 (len+kind) = 16; depth is body[8].
+        png[16 + 8] = 4;
+        let img = decode(&png).unwrap();
+        assert_eq!((img.width, img.height), (2, 1));
         assert_eq!(img.pixel(0, 0), [40, 50, 60, 255]);
         assert_eq!(img.pixel(1, 0), [10, 20, 30, 255]);
     }
