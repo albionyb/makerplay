@@ -9,6 +9,16 @@ use jni::JNIEnv;
 
 use crate::{renderer, sdl, session};
 
+/// Run a JNI body and turn a Rust panic into a fallback value instead
+/// of letting it unwind across the FFI boundary and abort the process.
+/// JNIEnv is not UnwindSafe, so callers must pass AssertUnwindSafe.
+fn catch_panic<T, F>(f: F, fallback: T) -> T
+where
+    F: FnOnce() -> T + std::panic::UnwindSafe,
+{
+    std::panic::catch_unwind(f).unwrap_or(fallback)
+}
+
 fn jstring_to_string(env: &mut JNIEnv, value: &JString) -> String {
     env.get_string(value)
         .map(|s| s.into())
@@ -496,98 +506,105 @@ pub extern "system" fn Java_io_github_gdlbo_makerplay_runtime_wolf_WolfNativeJni
     mut _env: JNIEnv,
     _this: JObject,
 ) -> jint {
-    with_loop(|slot| {
-        let Some(running) = slot.as_mut() else {
-            return 1;
-        };
-        if running.quit {
-            return 1;
-        }
-        if let Some(window) = running.window.as_ref() {
-            window.poll_events(&mut running.events);
-        }
-        let events = std::mem::take(&mut running.events);
-        let mut host = running.state.step_native(&events);
-        running.events = events;
-        if let Some(error) = &running.state.runtime_error {
-            running.quit = true;
-            let _ = _env.throw_new("java/lang/IllegalStateException", error);
-            return 1;
-        }
-
-        // Apply what the script asked to present. Doing it after `step` is what lets
-        // the host borrow the loop's input state while the interpreter runs.
-        if let Some(session) = running.state.session.as_mut() {
-            if let Some(message) = host.message.take() {
-                session.set_message(Some(message));
-            }
-            if host.pictures_changed {
-                // Erases and shows both arrive; pass them through in order so the
-                // session's own slot semantics apply.
-                let mut existing: Vec<(i32, String, i32, i32, i32)> = Vec::new();
-                for (slot, name, x, y, option) in host.pictures.drain(..) {
-                    if name.is_empty() {
-                        existing.retain(|(s, _, _, _, _)| *s != slot);
-                    } else {
-                        existing.retain(|(s, _, _, _, _)| *s != slot);
-                        existing.push((slot, name, x, y, option));
-                    }
+    // 1 = stop the loop. A panic used to abort the whole app (SIGABRT)
+    // with no Kotlin exception; now it just stops this loop cleanly.
+    catch_panic(
+        std::panic::AssertUnwindSafe(|| {
+            with_loop(|slot| {
+                let Some(running) = slot.as_mut() else {
+                    return 1;
+                };
+                if running.quit {
+                    return 1;
                 }
-                if let Err(error)=session.set_pictures(&existing) {
-                    running.quit=true;
+                if let Some(window) = running.window.as_ref() {
+                    window.poll_events(&mut running.events);
+                }
+                let events = std::mem::take(&mut running.events);
+                let mut host = running.state.step_native(&events);
+                running.events = events;
+                if let Some(error) = &running.state.runtime_error {
+                    running.quit = true;
                     let _ = _env.throw_new("java/lang/IllegalStateException", error);
                     return 1;
                 }
-            }
-        }
 
-        if running.state.outcome() == StepOutcome::Quit {
-            running.quit = true;
-            return 1;
-        }
-        if let Some(window) = running.window.as_ref() {
-            let (pw, ph) = window.pixel_size();
-            if let Some((rgba, fw, fh)) = running.external_frame.as_ref() {
-                let mut diag = EXTERNAL_PRESENTS.lock().unwrap_or_else(|p| p.into_inner());
-                *diag += 1;
-                if *diag <= 3 || *diag % 120 == 0 {
-                    eprintln!(
-                        "wolf: present #{} window={}x{} frame={}x{} bytes={}",
-                        *diag, pw, ph, fw, fh, rgba.len()
-                    );
+                // Apply what the script asked to present. Doing it after `step` is what lets
+                // the host borrow the loop's input state while the interpreter runs.
+                if let Some(session) = running.state.session.as_mut() {
+                    if let Some(message) = host.message.take() {
+                        session.set_message(Some(message));
+                    }
+                    if host.pictures_changed {
+                        // Erases and shows both arrive; pass them through in order so the
+                        // session's own slot semantics apply.
+                        let mut existing: Vec<(i32, String, i32, i32, i32)> = Vec::new();
+                        for (slot, name, x, y, option) in host.pictures.drain(..) {
+                            if name.is_empty() {
+                                existing.retain(|(s, _, _, _, _)| *s != slot);
+                            } else {
+                                existing.retain(|(s, _, _, _, _)| *s != slot);
+                                existing.push((slot, name, x, y, option));
+                            }
+                        }
+                        if let Err(error)=session.set_pictures(&existing) {
+                            running.quit=true;
+                            let _ = _env.throw_new("java/lang/IllegalStateException", error);
+                            return 1;
+                        }
+                    }
                 }
-                // A frame composed outside the loop takes precedence: the app's
-                // gameplay lives in Kotlin, and the loop's job here is to present
-                // and to own input.
-                crate::renderer::draw_frame(
-                    pw,
-                    ph,
-                    Some(rgba.as_slice()),
-                    *fw,
-                    *fh,
-                    running.external_version,
-                    true,
-                );
-                window.swap();
-                return 0;
-            }
-            // Compose the game frame and present it. Without a session this draws
-            // black, which is the honest state rather than a stale image.
-            let rendered = running.state.render(pw, ph);
-            let (rgba, fw, fh, version) = match &rendered {
-                Some((image, version)) => (
-                    Some(image.rgba.as_slice()),
-                    image.width as i32,
-                    image.height as i32,
-                    *version,
-                ),
-                None => (None, 0, 0, 0),
-            };
-            crate::renderer::draw_frame(pw, ph, rgba, fw, fh, version, rgba.is_some());
-            window.swap();
-        }
-        0
-    })
+
+                if running.state.outcome() == StepOutcome::Quit {
+                    running.quit = true;
+                    return 1;
+                }
+                if let Some(window) = running.window.as_ref() {
+                    let (pw, ph) = window.pixel_size();
+                    if let Some((rgba, fw, fh)) = running.external_frame.as_ref() {
+                        let mut diag = EXTERNAL_PRESENTS.lock().unwrap_or_else(|p| p.into_inner());
+                        *diag += 1;
+                        if *diag <= 3 || *diag % 120 == 0 {
+                            eprintln!(
+                                "wolf: present #{} window={}x{} frame={}x{} bytes={}",
+                                *diag, pw, ph, fw, fh, rgba.len()
+                            );
+                        }
+                        // A frame composed outside the loop takes precedence: the app's
+                        // gameplay lives in Kotlin, and the loop's job here is to present
+                        // and to own input.
+                        crate::renderer::draw_frame(
+                            pw,
+                            ph,
+                            Some(rgba.as_slice()),
+                            *fw,
+                            *fh,
+                            running.external_version,
+                            true,
+                        );
+                        window.swap();
+                        return 0;
+                    }
+                    // Compose the game frame and present it. Without a session this draws
+                    // black, which is the honest state rather than a stale image.
+                    let rendered = running.state.render(pw, ph);
+                    let (rgba, fw, fh, version) = match &rendered {
+                        Some((image, version)) => (
+                            Some(image.rgba.as_slice()),
+                            image.width as i32,
+                            image.height as i32,
+                            *version,
+                        ),
+                        None => (None, 0, 0, 0),
+                    };
+                    crate::renderer::draw_frame(pw, ph, rgba, fw, fh, version, rgba.is_some());
+                    window.swap();
+                }
+                0
+            })
+        }),
+        1,
+    )
 }
 
 /// Presents a frame the embedder composed, instead of the loop's own session.
@@ -1420,33 +1437,38 @@ pub extern "system" fn Java_io_github_gdlbo_makerplay_runtime_wolf_WolfNativeJni
         }
     };
 
-    let result = with_loop(|slot| {
-        if slot.is_some() {
-            return Err("a loop is already running".to_string());
-        }
-        let window =
-            SdlWindow::create_with_native_window(&title, gw, gh, native_window, true)?;
-        let mut state = AppState::new(gw, gh);
-        state.enable_audio();
-        if !root.is_empty() && !map.is_empty() {
-            match crate::game_session::GameSession::open(std::path::Path::new(&root), &map) {
-                Ok(session) => state = state.with_session(session),
-                Err(error) => eprintln!("wolf: session load failed: {error}"),
-            }
-        }
-        let (w, h) = window.size();
-        state.input.resize_window(w, h);
-        window.flush_events();
-        *slot = Some(RunningLoop {
-            state,
-            window: Some(window),
-            events: Vec::new(),
-            quit: false,
-            external_frame: None,
-            external_version: 0,
-        });
-        Ok(())
-    });
+    let result = catch_panic(
+        std::panic::AssertUnwindSafe(|| {
+            with_loop(|slot| {
+                if slot.is_some() {
+                    return Err("a loop is already running".to_string());
+                }
+                let window =
+                    SdlWindow::create_with_native_window(&title, gw, gh, native_window, true)?;
+                let mut state = AppState::new(gw, gh);
+                state.enable_audio();
+                if !root.is_empty() && !map.is_empty() {
+                    match crate::game_session::GameSession::open(std::path::Path::new(&root), &map) {
+                        Ok(session) => state = state.with_session(session),
+                        Err(error) => eprintln!("wolf: session load failed: {error}"),
+                    }
+                }
+                let (w, h) = window.size();
+                state.input.resize_window(w, h);
+                window.flush_events();
+                *slot = Some(RunningLoop {
+                    state,
+                    window: Some(window),
+                    events: Vec::new(),
+                    quit: false,
+                    external_frame: None,
+                    external_version: 0,
+                });
+                Ok(())
+            })
+        }),
+        Err("native loop panicked during start".to_string()),
+    );
 
     match result {
         Ok(()) => env

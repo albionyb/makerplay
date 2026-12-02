@@ -108,45 +108,54 @@ class WolfRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder.
         if (renderThread != null) return
         val surface = holder.surface
         renderThread = Thread({
-            val jni = WolfNativeJni()
-            if (!jni.isAvailable) {
-                loopError = "native library unavailable"
-                Log.w(TAG, loopError)
-                return@Thread
-            }
-            val error = jni.loopStartOnSurface(
-                surface = surface,
-                title = loopTitle,
-                gameWidth = loopGameWidth,
-                gameHeight = loopGameHeight,
-                gameRoot = "",
-                mapName = "",
-            )
-            loopError = error
-            if (error.isNotEmpty()) {
-                Log.e(TAG, "loop start failed: $error")
-                return@Thread
-            }
-            running = true
-            Log.i(TAG, "loop owns surface ${width}x${height}")
-            onLoopReady?.invoke()
-            while (running) {
-                val alive = runCatching { jni.loopStep() }.getOrElse { failure ->
-                    Log.e(TAG, "loop step failed", failure)
-                    false
+            try {
+                val jni = WolfNativeJni()
+                if (!jni.isAvailable) {
+                    loopError = "native library unavailable"
+                    Log.w(TAG, loopError)
+                    return@Thread
                 }
-                if (!alive) {
-                    running = false
-                    break
-                }
-                val key = jni.loopPollKey()
-                val cursor = jni.loopCursor()
-                onLoopInput?.invoke(
-                    key,
-                    cursor?.first ?: -1,
-                    cursor?.second ?: -1,
-                    key == SDL_KEY_LEFT_DOWN,
+                val error = jni.loopStartOnSurface(
+                    surface = surface,
+                    title = loopTitle,
+                    gameWidth = loopGameWidth,
+                    gameHeight = loopGameHeight,
+                    gameRoot = "",
+                    mapName = "",
                 )
+                loopError = error
+                if (error.isNotEmpty()) {
+                    Log.e(TAG, "loop start failed: $error")
+                    return@Thread
+                }
+                running = true
+                Log.i(TAG, "loop owns surface ${width}x${height}")
+                onLoopReady?.invoke()
+                while (running) {
+                    val alive = runCatching { jni.loopStep() }.getOrElse { failure ->
+                        Log.e(TAG, "loop step failed", failure)
+                        false
+                    }
+                    if (!alive) {
+                        Log.w(TAG, "loop step returned false, stopping render thread")
+                        running = false
+                        break
+                    }
+                    val key = runCatching { jni.loopPollKey() }.getOrElse { -1 }
+                    val cursor = runCatching { jni.loopCursor() }.getOrNull()
+                    onLoopInput?.invoke(
+                        key,
+                        cursor?.first ?: -1,
+                        cursor?.second ?: -1,
+                        key == SDL_KEY_LEFT_DOWN,
+                    )
+                }
+            } finally {
+                // Let surfaceChanged() start a fresh loop later: without
+                // this, `if (renderThread != null) return` in startLoop()
+                // blocks every restart after one false step.
+                running = false
+                renderThread = null
             }
         }, "wolf-render").apply {
             priority = Thread.MAX_PRIORITY

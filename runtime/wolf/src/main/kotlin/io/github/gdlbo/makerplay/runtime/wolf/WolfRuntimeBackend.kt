@@ -1260,6 +1260,7 @@ class WolfRuntimeBackend(
                 var lastMapKey: Any? = null
                 var lastPictureVersion = -1L
                 var lastFrame: WolfSceneLoader.StaticFrame? = null
+                val frameJni = WolfNativeJni()
                 var lastComposeAtMs = 0L
                 var loopSerial = 0
                 // Publish a catalog so the cheat surface shows real state instead
@@ -1673,11 +1674,15 @@ class WolfRuntimeBackend(
                                 // Present through the SDL loop that owns the
                                 // surface. `setStaticFrame` fed the old
                                 // GLSurfaceView renderer, which no longer exists.
-                                WolfNativeJni().loopSetExternalFrame(
-                                    frame.rgba,
-                                    frame.width,
-                                    frame.height,
-                                )
+                                runCatching {
+                                    frameJni.loopSetExternalFrame(
+                                        frame.rgba,
+                                        frame.width,
+                                        frame.height,
+                                    )
+                                }.onFailure {
+                                    android.util.Log.e("WolfRuntime", "present frame failed", it)
+                                }
                                 if (!composeMapPath.contains("title", ignoreCase = true) &&
                                     composeMapPath != lastAutosavePath
                                 ) {
