@@ -24,3 +24,15 @@
 -keep class io.github.gdlbo.makerplay.runtime.wolf.WolfNativeJni {
     <methods>;
 }
+
+# --- SDL3 JNI ----------------------------------------------------------
+# libSDL3.so registers natives for these classes in JNI_OnLoad
+# (SDL_android.c: SDLActivity, SDLInputConnection, SDLAudioManager,
+# SDLControllerManager, HIDDeviceManager). R8 cannot see JNI
+# RegisterNatives, so without this it strips/renames e.g.
+# SDLActivity.nativeGetVersion() and release crashes on Play with:
+#   NoSuchMethodError: Lorg/libsdl/app/SDLActivity;.nativeGetVersion()
+# Same failure pattern as RpgmNative.BytesCallback above.
+-keep class org.libsdl.app.** {
+    <methods>;
+}
