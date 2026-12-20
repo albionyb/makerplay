@@ -335,6 +335,30 @@ class GameOriginResponderTest {
     }
 
     @Test
+    fun guardsVorbisDecoderWorkerSoAudioFailureCannotStopBoot() {
+        write(
+            "js/libs/vorbisdecoder.js",
+            "class VorbisDecoder{}" +
+                "VorbisDecoder.instances=[];" +
+                "VorbisDecoder.worker=new Worker(document.currentScript.src);" +
+                "VorbisDecoder.worker.addEventListener(\"message\",e=>{});",
+        )
+        responder = GameOriginResponder(HOST, SESSION, GameFileSystem(GameFileIndex.build(root)))
+
+        val response = request("GET", "js/libs/vorbisdecoder.js")
+        assertEquals(200, response.statusCode)
+        val script = response.body.bufferedReader().use { it.readText() }
+        assertEquals(script.toByteArray().size.toString(), response.headers["Content-Length"])
+        // The raw unguarded construction must be gone; the guard catches a
+        // throwing Worker constructor and swallows async worker errors so
+        // Main.onWindowError never sees them and boot continues.
+        assertTrue(!script.contains("VorbisDecoder.worker=new Worker"))
+        assertTrue(script.contains("skip-vorbis-worker"))
+        assertTrue(script.contains("e.preventDefault"))
+        assertTrue(script.contains("addEventListener(\"message\""))
+    }
+
+    @Test
     fun preservesNodeModManagerBundleForCommonJsRuntime() {
         write(
             "js/modManager.js",
