@@ -308,3 +308,36 @@ test("the keyboard bridge is installed once and returns a string", () => {
     restore();
   }
 });
+
+test("plugin names without an extension load the .js file", () => {
+  // RPG Maker's PluginManager.setup calls loadScript(plugin.name), where the
+  // name has no extension; the engine's own loadScript appends ".js". The
+  // recovery override must match, or every plugin 404s and the game starts
+  // with no plugins (black title screen on plugin-driven games).
+  const manager = {
+    _path: "js/plugins/",
+    _scripts: [],
+    setup() {},
+    loadScript() {},
+  };
+  const { appended, restore } = loadAsset({ PluginManager: manager });
+  try {
+    manager.loadScript.call(manager, "H2A_SkipTitle");
+    manager.loadScript.call(manager, "AlreadySuffixed.js");
+    const srcs = appended.map((el) => el.src);
+    assert.ok(
+      srcs.includes("js/plugins/H2A_SkipTitle.js"),
+      `expected .js to be appended; appended: ${srcs}`,
+    );
+    assert.ok(
+      srcs.includes("js/plugins/AlreadySuffixed.js"),
+      `expected no double extension; appended: ${srcs}`,
+    );
+    assert.ok(
+      !srcs.some((src) => src.endsWith(".js.js")),
+      `no double .js extension allowed; appended: ${srcs}`,
+    );
+  } finally {
+    restore();
+  }
+});

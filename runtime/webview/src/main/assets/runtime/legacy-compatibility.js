@@ -49,7 +49,12 @@
     // registration and ordering intact, but do not enqueue failed optional scripts.
     manager.loadScript = function (name) {
       const script = document.createElement("script");
-      const path = (this._path || "js/plugins/") + name;
+      // RPG Maker passes the plugin name without an extension and its own
+      // loadScript appends ".js". This override must do the same, otherwise
+      // every plugin 404s (js/plugins/H2A_SkipTitle) and the game runs with
+      // no plugins at all. Callers that already include ".js" stay as-is.
+      const fileName = /\.js$/i.test(name) ? name : name + ".js";
+      const path = (this._path || "js/plugins/") + fileName;
       script.src = path;
       script.async = false;
       script._url = path;
