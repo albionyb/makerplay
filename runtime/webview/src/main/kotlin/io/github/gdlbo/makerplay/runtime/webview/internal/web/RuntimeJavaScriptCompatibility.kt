@@ -31,7 +31,7 @@ internal fun rewriteBrowserIncompatibleJavaScript(
         // this decoder when canPlayOgg() is false. Guard the worker so a
         // decoder failure degrades to a decode error, never a dead game.
         else -> text.replace(
-            "VorbisDecoder.worker=new Worker(document.currentScript.src);",
+            Regex("""VorbisDecoder\.worker\s*=\s*new Worker\(\s*document\.currentScript\.src\s*\);"""),
             VORBIS_WORKER_GUARD,
         )
     }

@@ -7,9 +7,9 @@
     "set_text_sound_interval",
     "set_text_sound_pan",
   ];
-  const reportRecovery = (action, path, cause) => {
+  const reportRecovery = (action, path, cause, stage = "plugins") => {
     console.warn("runtime.startup.recovery " + JSON.stringify({
-      stage: "plugins", action, path: String(path), cause: String(cause),
+      stage, action, path: String(path), cause: String(cause),
     }));
   };
   // Only errors from scripts currently loading through PluginManager are isolated.
@@ -26,6 +26,22 @@
   if (!globalThis.__makerplayPluginErrorHandler && globalThis.addEventListener) {
     globalThis.__makerplayPluginErrorHandler = true;
     globalThis.addEventListener("error", event => {
+      // MZ's vorbisdecoder spawns its decode Worker at load with no error
+      // handler, so a worker failure surfaces here as an uncaught error
+      // from that file and Main.onWindowError would stop boot on it. The
+      // decoder is optional (Android WebView plays Ogg natively; WebAudio
+      // only uses it when canPlayOgg() is false), so isolate it like a
+      // failing plugin instead of letting it kill the game. This also
+      // covers vorbisdecoder builds whose worker-creation text differs
+      // from the exact string the origin responder rewrites.
+      if (event.error && /(^|\/)js\/libs\/vorbisdecoder\.js($|[?#])/.test(event.filename || "")) {
+        reportRecovery("skip-vorbis-worker", "js/libs/vorbisdecoder.js",
+          safeCause(event.error) + " at " + (event.lineno || 0) + ":" + (event.colno || 0),
+          "audio");
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       const script = loadingPlugins.get(event.filename);
       if (!script || !event.error) {
         if (event.error) {

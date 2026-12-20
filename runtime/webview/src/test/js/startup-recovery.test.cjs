@@ -341,3 +341,34 @@ test("plugin names without an extension load the .js file", () => {
     restore();
   }
 });
+
+test("a vorbisdecoder worker error is isolated and does not stop boot", () => {
+  const manager = { _path: "js/plugins/", _scripts: [], setup() {}, loadScript() {} };
+  const { warnings, errors, listeners, restore } = loadAsset({ PluginManager: manager });
+  try {
+    const handler = listeners.find((l) => l.type === "error");
+    assert.ok(handler, "expected an error listener");
+    let prevented = false;
+    let stopped = false;
+    handler.fn({
+      filename: "https://g-test.game.local/session/x/asset/js/libs/vorbisdecoder.js",
+      lineno: 6,
+      colno: 0,
+      error: { name: "Error", message: "Uncaught error" },
+      preventDefault: () => { prevented = true; },
+      stopImmediatePropagation: () => { stopped = true; },
+    });
+    assert.equal(prevented, true, "vorbis worker error must be prevented from reaching the engine");
+    assert.equal(stopped, true, "vorbis worker error must not reach Main.onWindowError");
+    const recovery = warnings
+      .map((w) => payloadOf(w, "runtime.startup.recovery "))
+      .filter(Boolean);
+    assert.ok(
+      recovery.some((r) => r.action === "skip-vorbis-worker" && r.stage === "audio"),
+      `expected skip-vorbis-worker recovery, got: ${warnings}`,
+    );
+    assert.equal(errors.length, 0, `vorbis error must not be reported as startup failure: ${errors}`);
+  } finally {
+    restore();
+  }
+});
